@@ -1,5 +1,6 @@
 package com.app.librocontablecatg
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -33,10 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.app.librocontablecatg.ui.theme.LibroContableCATGTheme
+import org.json.JSONArray
+import org.json.JSONObject
 
 
 data class Gasto(
@@ -44,6 +48,57 @@ data class Gasto(
     val descripcion: String,
     val monto: Int
 )
+
+class AlamacenamientoContable(context: Context) {
+    private val prefs = context.getSharedPreferences("libro_contable_prefs", Context.MODE_PRIVATE)
+
+    fun guardarTodo(
+        numeroQuincena: Int,
+        ingresoQuincea: Int,
+        ahorroAcumulado: Int,
+        siguienteId: Int,
+        gastos: List<Gasto>
+    ) {
+        val jsonArray = JSONArray()
+        for(gasto in gastos) {
+            val obj = JSONObject().apply {
+                put("id", gasto.id)
+                put("descripcion", gasto.descripcion)
+                put("monto", gasto.monto)
+            }
+            jsonArray.put(obj)
+        }
+
+        prefs.edit()
+            .putInt("numero_quincena", numeroQuincena)
+            .putInt("ingreso_quincena", ingresoQuincea)
+            .putInt("ahorro_acumulado", ahorroAcumulado)
+            .putInt("siguiente_id", siguienteId)
+            .putString("lista_gastos", jsonArray.toString()).apply()
+    }
+
+    fun cargarNumeroQuincena(): Int = prefs.getInt("numero_quincena", 1)
+    fun cargarIngresoQuincena(): Int = prefs.getInt("ingreso_quincena", 0)
+    fun cargarAhorroAcumulado(): Int = prefs.getInt("ahorro_acumulado", 0)
+    fun cargarSiguienteId(): Int = prefs.getInt("siguiente_id", 1)
+
+    fun cargarGastos(): List<Gasto> {
+        val textoJson = prefs.getString("lista_gastos", null) ?: return emptyList()
+        val jsonArray = JSONArray(textoJson)
+        val resultado = mutableStateListOf<Gasto>()
+        for(i in 0 until jsonArray.length()) {
+            val obj = jsonArray.getJSONObject(i)
+            resultado.add(
+                Gasto(
+                    id = obj.getInt("id"),
+                    descripcion = obj.getString("descripcion"),
+                    monto = obj.getInt("monto")
+                )
+            )
+        }
+        return resultado
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,11 +118,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
+
+    val context = LocalContext.current
+    val almacenamiento = remember { AlamacenamientoContable(context) }
     // estados contanbles
-    var numeroQuincena by remember { mutableIntStateOf(1) }
-    var ingresoQuincena by remember { mutableIntStateOf(0) }
-    var ahorroAcumulado by remember { mutableIntStateOf(0) }
-    val listaGastos = remember { mutableStateListOf<Gasto>() }
+    var numeroQuincena by remember { mutableIntStateOf(almacenamiento.cargarNumeroQuincena()) }
+    var ingresoQuincena by remember { mutableIntStateOf(almacenamiento.cargarIngresoQuincena()) }
+    var ahorroAcumulado by remember { mutableIntStateOf(almacenamiento.cargarAhorroAcumulado()) }
+    var siguienteId by remember { mutableIntStateOf(almacenamiento.cargarSiguienteId()) }
+    val listaGastos = remember { mutableStateListOf<Gasto>().apply { addAll(almacenamiento.cargarGastos()) } }
 
     // Estado de los campos de texto
     var textoIngreso by remember { mutableStateOf("") }
@@ -116,6 +175,13 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     if (valor != null && valor > 0) {
                         ingresoQuincena = valor
                         textoIngreso = ""
+                        almacenamiento.guardarTodo(
+                            numeroQuincena,
+                            ingresoQuincena,
+                            ahorroAcumulado,
+                            siguienteId,
+                            listaGastos
+                        )
                     }
                 }
             ) {
@@ -153,13 +219,20 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                         listaGastos.add(
                             0,
                             Gasto(
-                                id = listaGastos.size + 1,
+                                id = siguienteId++,
                                 descripcion = textoDescripcion.trim(),
                                 monto = monto
                             )
                         )
                         textoDescripcion = ""
                         textoMontoGasto = ""
+                        almacenamiento.guardarTodo(
+                            numeroQuincena,
+                            ingresoQuincena,
+                            ahorroAcumulado,
+                            siguienteId,
+                            listaGastos
+                        )
                     }
                 }
             ) {
@@ -186,6 +259,13 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     ingresoQuincena = 0
                     listaGastos.clear()
                     numeroQuincena += 1
+                    almacenamiento.guardarTodo(
+                        numeroQuincena,
+                        ingresoQuincena,
+                        ahorroAcumulado,
+                        siguienteId,
+                        listaGastos
+                    )
                 }
             ) {
                 Text("Cerrar quincena")
