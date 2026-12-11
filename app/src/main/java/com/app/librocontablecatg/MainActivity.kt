@@ -25,6 +25,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,9 +44,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import com.app.librocontablecatg.ui.theme.LibroContableCATGTheme
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.NumberFormat
+import java.util.Locale
 
 
 data class Gasto(
@@ -49,32 +58,58 @@ data class Gasto(
     val monto: Int
 )
 
+data class QuincenaCerrada(
+    val numero: Int,
+    val ingreso: Int,
+    val gastado: Int,
+    val ahorro: Int
+)
+
+fun Int.formatearMoneda(): String {
+    val formato = NumberFormat.getNumberInstance(Locale.forLanguageTag("es-CO"))
+    return "$${formato.format(this)}"
+}
+
 class AlamacenamientoContable(context: Context) {
     private val prefs = context.getSharedPreferences("libro_contable_prefs", Context.MODE_PRIVATE)
 
     fun guardarTodo(
         numeroQuincena: Int,
-        ingresoQuincea: Int,
+        ingresoQuincena: Int,
         ahorroAcumulado: Int,
         siguienteId: Int,
-        gastos: List<Gasto>
+        gastos: List<Gasto>,
+        historial: List<QuincenaCerrada>
     ) {
-        val jsonArray = JSONArray()
+        val jsonGastos = JSONArray()
         for(gasto in gastos) {
             val obj = JSONObject().apply {
                 put("id", gasto.id)
                 put("descripcion", gasto.descripcion)
                 put("monto", gasto.monto)
             }
-            jsonArray.put(obj)
+            jsonGastos.put(obj)
         }
 
-        prefs.edit()
-            .putInt("numero_quincena", numeroQuincena)
-            .putInt("ingreso_quincena", ingresoQuincea)
-            .putInt("ahorro_acumulado", ahorroAcumulado)
-            .putInt("siguiente_id", siguienteId)
-            .putString("lista_gastos", jsonArray.toString()).apply()
+        val jsonHistorial = JSONArray()
+        for (item in historial) {
+            val obj = JSONObject().apply {
+                put("numero", item.numero)
+                put("ingreso", item.ingreso)
+                put("gastado", item.gastado)
+                put("ahorro", item.ahorro)
+            }
+            jsonHistorial.put(obj)
+        }
+
+        prefs.edit {
+            putInt("numero_quincena", numeroQuincena)
+            putInt("ingreso_quincena", ingresoQuincena)
+            putInt("ahorro_acumulado", ahorroAcumulado)
+            putInt("siguiente_id", siguienteId)
+            putString("lista_gastos", jsonGastos.toString())
+            putString("historial_quincenas", jsonHistorial.toString())
+        }
     }
 
     fun cargarNumeroQuincena(): Int = prefs.getInt("numero_quincena", 1)
@@ -85,7 +120,7 @@ class AlamacenamientoContable(context: Context) {
     fun cargarGastos(): List<Gasto> {
         val textoJson = prefs.getString("lista_gastos", null) ?: return emptyList()
         val jsonArray = JSONArray(textoJson)
-        val resultado = mutableStateListOf<Gasto>()
+        val resultado = mutableListOf<Gasto>()
         for(i in 0 until jsonArray.length()) {
             val obj = jsonArray.getJSONObject(i)
             resultado.add(
@@ -93,6 +128,24 @@ class AlamacenamientoContable(context: Context) {
                     id = obj.getInt("id"),
                     descripcion = obj.getString("descripcion"),
                     monto = obj.getInt("monto")
+                )
+            )
+        }
+        return resultado
+    }
+
+    fun cargarHistorial(): List<QuincenaCerrada> {
+        val textoJson = prefs.getString("historial_quincenas", null) ?: return emptyList()
+        val jsonArray = JSONArray(textoJson)
+        val resultado = mutableListOf<QuincenaCerrada>()
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.getJSONObject(i)
+            resultado.add(
+                QuincenaCerrada(
+                    numero = obj.getInt("numero"),
+                    ingreso = obj.getInt("ingreso"),
+                    gastado = obj.getInt("gastado"),
+                    ahorro = obj.getInt("ahorro")
                 )
             )
         }
@@ -121,15 +174,19 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
 
     val context = LocalContext.current
     val almacenamiento = remember { AlamacenamientoContable(context) }
+
     // estados contanbles
     var numeroQuincena by remember { mutableIntStateOf(almacenamiento.cargarNumeroQuincena()) }
     var ingresoQuincena by remember { mutableIntStateOf(almacenamiento.cargarIngresoQuincena()) }
     var ahorroAcumulado by remember { mutableIntStateOf(almacenamiento.cargarAhorroAcumulado()) }
     var siguienteId by remember { mutableIntStateOf(almacenamiento.cargarSiguienteId()) }
     val listaGastos = remember { mutableStateListOf<Gasto>().apply { addAll(almacenamiento.cargarGastos()) } }
+    val historialQuincenas = remember { mutableStateListOf<QuincenaCerrada>().apply { addAll(almacenamiento.cargarHistorial()) } }
 
     // Estado de los campos de texto
     var textoIngreso by remember { mutableStateOf("") }
+    var errorLimiteIngreso by remember { mutableStateOf(false) }
+    var mostrarDialogoCierre by remember { mutableStateOf(false) }
     var textoDescripcion by remember { mutableStateOf("") }
     var textoMontoGasto by remember { mutableStateOf("") }
 
@@ -159,12 +216,39 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
         //Seccion 1: Definir ingresos de la quincena
         Row(modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
             OutlinedTextField(
                 value = textoIngreso,
-                onValueChange = {textoIngreso = it},
+                onValueChange = { nuevoTexto ->
+                    // Nos aseguramos de aceptar solo dígitos
+                    val soloDigitos = nuevoTexto.filter { it.isDigit() }
+
+                    if (soloDigitos.isEmpty()) {
+                        textoIngreso = ""
+                        errorLimiteIngreso = false
+                    } else {
+                        val numero = soloDigitos.toLongOrNull() ?: 0L
+                        // Comprobamos si no supera los cien millones
+                        if (numero <= 100_000_000) {
+                            textoIngreso = soloDigitos
+                            errorLimiteIngreso = false
+                        } else {
+                            // Bloquea escribir más y activa el mensaje de límite
+                            errorLimiteIngreso = true
+                        }
+                    }
+                },
                 label = {Text("Ingreso Quincena")},
+                isError = errorLimiteIngreso,
+                supportingText = {
+                    if (errorLimiteIngreso) {
+                        Text(
+                            text = "El limite máximo permitido es de \$100.000.000",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 modifier = Modifier.weight(1f)
@@ -175,15 +259,18 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     if (valor != null && valor > 0) {
                         ingresoQuincena = valor
                         textoIngreso = ""
+                        errorLimiteIngreso = false
                         almacenamiento.guardarTodo(
                             numeroQuincena,
                             ingresoQuincena,
                             ahorroAcumulado,
                             siguienteId,
-                            listaGastos
+                            listaGastos,
+                            historialQuincenas
                         )
                     }
-                }
+                },
+                modifier = Modifier.padding(top = 8.dp)
             ) {
                 Text("Fijar")
             }
@@ -231,7 +318,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                             ingresoQuincena,
                             ahorroAcumulado,
                             siguienteId,
-                            listaGastos
+                            listaGastos,
+                            historialQuincenas
                         )
                     }
                 }
@@ -255,17 +343,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             )
             OutlinedButton(
                 onClick = {
-                    ahorroAcumulado += ahorroQuincena
-                    ingresoQuincena = 0
-                    listaGastos.clear()
-                    numeroQuincena += 1
-                    almacenamiento.guardarTodo(
-                        numeroQuincena,
-                        ingresoQuincena,
-                        ahorroAcumulado,
-                        siguienteId,
-                        listaGastos
-                    )
+                    mostrarDialogoCierre = true
                 }
             ) {
                 Text("Cerrar quincena")
@@ -279,7 +357,93 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listaGastos.forEach { gasto -> ItemGasto(gasto = gasto)
+            listaGastos.forEach { gasto -> ItemGasto(gasto = gasto,
+                onEliminar = {
+                    listaGastos.remove(gasto)
+                    almacenamiento.guardarTodo(
+                        numeroQuincena,
+                        ingresoQuincena,
+                        ahorroAcumulado,
+                        siguienteId,
+                        listaGastos,
+                        historialQuincenas
+                    )
+                })
+            }
+
+            if (historialQuincenas.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Text(
+                    text = "Historial de quincena (${historialQuincenas.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    historialQuincenas.forEach { quincena -> ItemQuincenaCerrada(item = quincena) }
+                }
+            }
+
+            // Ventana emergente de conformación antes de cerrar quincena
+            if (mostrarDialogoCierre) {
+                AlertDialog(
+                    onDismissRequest = { mostrarDialogoCierre = false },
+                    title = {
+                        Text(text = "¿Cerrar quincena $numeroQuincena?")
+                    },
+                    text = {
+                        Text(
+                            text = "Se sumará ${ahorroQuincena.formatearMoneda()} a tu ahorro acumulado " +
+                            "y se limpiarán los movimientos actuales para iniciar la quincena ${numeroQuincena + 1}."
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                // Guardamos la foto de la quincena que se cierra al principio del historial
+                                historialQuincenas.add(
+                                    0,
+                                    QuincenaCerrada(
+                                        numero = numeroQuincena,
+                                        ingreso = ingresoQuincena,
+                                        gastado = totalGastado,
+                                        ahorro = ahorroQuincena
+                                    )
+                                )
+                                // Actualizamos ahorro acumulado y reiniciamos las nueva quincena
+                                ahorroAcumulado += ahorroQuincena
+                                ingresoQuincena = 0
+                                listaGastos.clear()
+                                numeroQuincena += 1
+                                // Persistimos todo en el teléfono
+                                almacenamiento.guardarTodo(
+                                    numeroQuincena,
+                                    ingresoQuincena,
+                                    ahorroAcumulado,
+                                    siguienteId,
+                                    listaGastos,
+                                    historialQuincenas
+                                )
+                                mostrarDialogoCierre = false
+                            }
+                        ) {
+                            Text("Sí, cerrar")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { mostrarDialogoCierre = false }
+                        ) {
+                            Text("Cancelar")
+                        }
+                    }
+                )
             }
         }
     }
@@ -287,7 +451,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
 
 
 @Composable
-fun ItemGasto(gasto: Gasto) {
+fun ItemGasto(gasto: Gasto, onEliminar: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -295,20 +459,32 @@ fun ItemGasto(gasto: Gasto) {
         )
     ) {          // Fila horizontal con los 3 indicadores de la quincena
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Descripción a la izquierda (ocupa el espacio sobrante)
             Text(
                 text = gasto.descripcion,
-                style = MaterialTheme.typography.bodyLarge
-            )
-            Text(
-                text = "-\$${gasto.monto}",
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.error
+                modifier = Modifier.weight(1f)
             )
+            // Monto y botón de papelera agrupados a la derecha
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "-${gasto.monto.formatearMoneda()}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                IconButton(onClick = onEliminar) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Eliminar gasto",
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
         }
     }
 }
@@ -338,9 +514,10 @@ fun TarjetaResumen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                DatoContable(titulo = "Ingreso", valor = "\$$ingreso")
-                DatoContable(titulo = "Gastado", valor = "\$$gastado")
-                DatoContable(titulo = "Ahorro", valor = "\$$ahorroQuincena")
+                DatoContable(titulo = "Ingreso", valor = ingreso.formatearMoneda())
+                DatoContable(titulo = "Gastado", valor = gastado.formatearMoneda())
+                DatoContable(titulo = "Ahorro", valor = ahorroQuincena.formatearMoneda())
+
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
@@ -355,7 +532,7 @@ fun TarjetaResumen(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "\$$ahorroAcumulado",
+                    text = ahorroAcumulado.formatearMoneda(),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -378,5 +555,38 @@ fun DatoContable(titulo: String, valor: String) {
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+@Composable
+fun ItemQuincenaCerrada(item: QuincenaCerrada) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Quincena ${item.numero}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Ahorro: ${item.ahorro.formatearMoneda()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Ingreso: ${item.ingreso.formatearMoneda()} ° Gastado: ${item.gastado.formatearMoneda()}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
