@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -187,6 +188,9 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     var textoIngreso by remember { mutableStateOf("") }
     var errorLimiteIngreso by remember { mutableStateOf(false) }
     var mostrarDialogoCierre by remember { mutableStateOf(false) }
+    var gastoAEditar by remember { mutableStateOf<Gasto?>(null) }
+    var textoEditarDescripcion by remember { mutableStateOf("") }
+    var textoEditarMonto by remember { mutableStateOf("") }
     var textoDescripcion by remember { mutableStateOf("") }
     var textoMontoGasto by remember { mutableStateOf("") }
 
@@ -194,7 +198,10 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     val totalGastado = listaGastos.sumOf { it.monto }
     val ahorroQuincena = ingresoQuincena - totalGastado
 
-    Column(modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+    Column(modifier = modifier
+        .fillMaxSize()
+        .verticalScroll(rememberScrollState())
+        .padding(16.dp)) {
         Text(
             text = "Mi Libro Contable",
             style = MaterialTheme.typography.headlineSmall,
@@ -358,6 +365,11 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listaGastos.forEach { gasto -> ItemGasto(gasto = gasto,
+                onEditar = {
+                    gastoAEditar = gasto
+                    textoEditarDescripcion = gasto.descripcion
+                    textoEditarMonto = gasto.monto.toString()
+                },
                 onEliminar = {
                     listaGastos.remove(gasto)
                     almacenamiento.guardarTodo(
@@ -445,13 +457,74 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     }
                 )
             }
+
+            // Ventana emergente para editar un gasto existente
+            val gastoSeleccionado = gastoAEditar
+            if (gastoSeleccionado != null) {
+                AlertDialog(
+                    onDismissRequest = { gastoAEditar = null },
+                    title = {
+                        Text(text = "Editar movimiento")
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = textoEditarDescripcion,
+                                onValueChange = {textoEditarDescripcion = it},
+                                label = { Text("Concepto") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = textoEditarMonto,
+                                onValueChange = { nuevo -> textoEditarMonto = nuevo.filter { it.isDigit() }},
+                                label = { Text("Monto") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val nuevoMonto = textoEditarMonto.toIntOrNull()
+                                if (textoEditarDescripcion.isNotBlank() && nuevoMonto != null && nuevoMonto > 0) {
+                                    val indice = listaGastos.indexOfFirst { it.id == gastoSeleccionado.id }
+                                    if (indice != -1) {
+                                        // Remplazamos el elemento conservando su mismo id y posicion
+                                        listaGastos[indice] = gastoSeleccionado.copy(
+                                            descripcion = textoEditarDescripcion.trim(),
+                                            monto = nuevoMonto
+                                        )
+                                        almacenamiento.guardarTodo(
+                                            numeroQuincena,
+                                            ingresoQuincena,
+                                            ahorroAcumulado,
+                                            siguienteId,
+                                            listaGastos,
+                                            historialQuincenas
+                                        )
+                                    }
+                                    gastoAEditar = null
+                                }
+                            }
+                        ) { Text("Guardar") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {gastoAEditar = null}) {
+                            Text("Cancelar")
+                        }
+                    }
+                )
+            }
         }
     }
 }
 
 
 @Composable
-fun ItemGasto(gasto: Gasto, onEliminar: () -> Unit) {
+fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -459,7 +532,9 @@ fun ItemGasto(gasto: Gasto, onEliminar: () -> Unit) {
         )
     ) {          // Fila horizontal con los 3 indicadores de la quincena
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -477,6 +552,13 @@ fun ItemGasto(gasto: Gasto, onEliminar: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error
                 )
+                IconButton(onClick = onEditar) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Editar gasto",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
                 IconButton(onClick = onEliminar) {
                     Icon(
                         imageVector = Icons.Default.Delete,
@@ -501,7 +583,9 @@ fun TarjetaResumen(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp)) {
             Text(
                 text = nombreQuincena,
                 style = MaterialTheme.typography.titleMedium,
@@ -564,7 +648,9 @@ fun ItemQuincenaCerrada(item: QuincenaCerrada) {
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
