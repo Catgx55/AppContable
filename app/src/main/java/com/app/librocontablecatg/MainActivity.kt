@@ -27,6 +27,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -66,6 +67,14 @@ data class QuincenaCerrada(
     val ahorro: Int
 )
 
+data class CuentaBalance (
+    val id: Int,
+    val titulo: String,
+    val montoTotal: Int,
+    val montoRestante: Int,
+    val esPasivo: Boolean // true = Deuda por pagar | false = Préstamo por cobrar
+)
+
 fun Int.formatearMoneda(): String {
     val formato = NumberFormat.getNumberInstance(Locale.forLanguageTag("es-CO"))
     return "$${formato.format(this)}"
@@ -80,7 +89,8 @@ class AlamacenamientoContable(context: Context) {
         ahorroAcumulado: Int,
         siguienteId: Int,
         gastos: List<Gasto>,
-        historial: List<QuincenaCerrada>
+        historial: List<QuincenaCerrada>,
+        cuentasBalance: List<CuentaBalance>
     ) {
         val jsonGastos = JSONArray()
         for(gasto in gastos) {
@@ -103,6 +113,18 @@ class AlamacenamientoContable(context: Context) {
             jsonHistorial.put(obj)
         }
 
+        val jsonCuentas = JSONArray()
+        for (cuenta in cuentasBalance) {
+            val obj = JSONObject().apply {
+                put("id", cuenta.id)
+                put("titulo", cuenta.titulo)
+                put("montoTotal", cuenta.montoTotal)
+                put("montoRestante", cuenta.montoRestante)
+                put("esPasivo", cuenta.esPasivo)
+            }
+            jsonCuentas.put(obj)
+        }
+
         prefs.edit {
             putInt("numero_quincena", numeroQuincena)
             putInt("ingreso_quincena", ingresoQuincena)
@@ -110,6 +132,7 @@ class AlamacenamientoContable(context: Context) {
             putInt("siguiente_id", siguienteId)
             putString("lista_gastos", jsonGastos.toString())
             putString("historial_quincenas", jsonHistorial.toString())
+            putString("cuentas_balance", jsonCuentas.toString())
         }
     }
 
@@ -152,6 +175,25 @@ class AlamacenamientoContable(context: Context) {
         }
         return resultado
     }
+
+    fun cargarCuentasBalance(): List<CuentaBalance> {
+        val textoJson = prefs.getString("cuentas_balance", null) ?: return emptyList()
+        val jsonArray = JSONArray(textoJson)
+        val resultado = mutableListOf<CuentaBalance>()
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.getJSONObject(i)
+            resultado.add(
+                CuentaBalance(
+                    id = obj.getInt("id"),
+                    titulo = obj.getString("titulo"),
+                    montoTotal = obj.getInt("montoTotal"),
+                    montoRestante = obj.getInt("montoRestante"),
+                    esPasivo = obj.getBoolean("esPasivo")
+                )
+            )
+        }
+        return resultado
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -183,20 +225,31 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     var siguienteId by remember { mutableIntStateOf(almacenamiento.cargarSiguienteId()) }
     val listaGastos = remember { mutableStateListOf<Gasto>().apply { addAll(almacenamiento.cargarGastos()) } }
     val historialQuincenas = remember { mutableStateListOf<QuincenaCerrada>().apply { addAll(almacenamiento.cargarHistorial()) } }
+    val cuentasBalance = remember { mutableStateListOf<CuentaBalance>().apply { addAll(almacenamiento.cargarCuentasBalance()) } }
 
     // Estado de los campos de texto
     var textoIngreso by remember { mutableStateOf("") }
     var errorLimiteIngreso by remember { mutableStateOf(false) }
     var mostrarDialogoCierre by remember { mutableStateOf(false) }
     var gastoAEditar by remember { mutableStateOf<Gasto?>(null) }
+    var cuentaAAbonar by remember { mutableStateOf<CuentaBalance?>(null) }
+    var textoMontoAbonado by remember { mutableStateOf("") }
     var textoEditarDescripcion by remember { mutableStateOf("") }
     var textoEditarMonto by remember { mutableStateOf("") }
     var textoDescripcion by remember { mutableStateOf("") }
     var textoMontoGasto by remember { mutableStateOf("") }
+    var textoTituloCuenta by remember { mutableStateOf("") }
+    var textoMontoCuenta by remember { mutableStateOf("") }
+    var esPasivoSeleccionado by remember { mutableStateOf(true) } // true = Deuda, false = por cobrar
 
     // Calculo automatico
     val totalGastado = listaGastos.sumOf { it.monto }
     val ahorroQuincena = ingresoQuincena - totalGastado
+    // Calculo del balance general
+    val totalPorCobrar = cuentasBalance.filter { !it.esPasivo }.sumOf { it.montoRestante }
+    val totalActivos = ahorroAcumulado + totalPorCobrar
+    val totalPasivos = cuentasBalance.filter { it.esPasivo }.sumOf { it.montoRestante }
+    val patrimonioNeto = totalActivos - totalPasivos
 
     Column(modifier = modifier
         .fillMaxSize()
@@ -216,6 +269,14 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             gastado = totalGastado,
             ahorroQuincena = ahorroQuincena,
             ahorroAcumulado = ahorroAcumulado
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        TarjetaBalanceGeneral(
+            activos = totalActivos,
+            pasivos = totalPasivos,
+            patrimonioNeto = patrimonioNeto
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -273,7 +334,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                             ahorroAcumulado,
                             siguienteId,
                             listaGastos,
-                            historialQuincenas
+                            historialQuincenas,
+                            cuentasBalance
                         )
                     }
                 },
@@ -326,7 +388,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                             ahorroAcumulado,
                             siguienteId,
                             listaGastos,
-                            historialQuincenas
+                            historialQuincenas,
+                            cuentasBalance
                         )
                     }
                 }
@@ -378,7 +441,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                         ahorroAcumulado,
                         siguienteId,
                         listaGastos,
-                        historialQuincenas
+                        historialQuincenas,
+                        cuentasBalance
                     )
                 })
             }
@@ -399,6 +463,149 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     historialQuincenas.forEach { quincena -> ItemQuincenaCerrada(item = quincena) }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(
+                text = "Cuentas por pagar y cobrar (${cuentasBalance.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Selector de tipo: Pasivo (Deuda) o Activo (Por cobrar)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = esPasivoSeleccionado,
+                    onClick = { esPasivoSeleccionado = true },
+                    label = { Text("Deuda (Pasivo)")}
+                )
+                FilterChip(
+                    selected = !esPasivoSeleccionado,
+                    onClick = { esPasivoSeleccionado = false },
+                    label = { Text("Por cobrar (Activos)") }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Formulario para agregar la cuenta
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = textoTituloCuenta,
+                    onValueChange = { textoTituloCuenta = it },
+                    label = { Text("Detalle") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.2f)
+                )
+                OutlinedTextField(
+                    value = textoMontoCuenta,
+                    onValueChange = { nuevo -> textoMontoCuenta = nuevo.filter { it.isDigit() } },
+                    label = { Text("Monto") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(0.8f)
+                )
+                Button(
+                    onClick = {
+                        val monto = textoMontoCuenta.toIntOrNull()
+                        if (textoTituloCuenta.isNotBlank() && monto != null && monto > 0) {
+                            cuentasBalance.add(
+                                0,
+                                CuentaBalance(
+                                    id = siguienteId++,
+                                    titulo = textoTituloCuenta.trim(),
+                                    montoTotal = monto,
+                                    montoRestante = monto,
+                                    esPasivo = esPasivoSeleccionado
+                                )
+                            )
+                            textoTituloCuenta = ""
+                            textoMontoCuenta = ""
+                            almacenamiento.guardarTodo(
+                                numeroQuincena,
+                                ingresoQuincena,
+                                ahorroAcumulado,
+                                siguienteId,
+                                listaGastos,
+                                historialQuincenas,
+                                cuentasBalance
+                            )
+                        }
+                    }
+                ) {
+                    Text("+")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Listado de deudas y préstamos registrados
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                cuentasBalance.forEach { cuenta ->
+                    ItemCuentaBalance(
+                        cuenta = cuenta,
+                        onAbonar = {
+                            cuentaAAbonar = cuenta
+                            textoMontoAbonado = cuenta.montoRestante.toString()
+                        },
+                        onEliminar = {
+                            cuentasBalance.remove(cuenta)
+                            almacenamiento.guardarTodo(
+                                numeroQuincena,
+                                ingresoQuincena,
+                                ahorroAcumulado,
+                                siguienteId,
+                                listaGastos,
+                                historialQuincenas,
+                                cuentasBalance
+                            )
+                        }
+                    )
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cuenta.titulo,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (cuenta.esPasivo) "Pasivo ° Por pagar" else "Activo ° Por cobrar",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = cuenta.montoRestante.formatearMoneda(),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (cuenta.esPasivo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
             }
 
@@ -440,7 +647,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                     ahorroAcumulado,
                                     siguienteId,
                                     listaGastos,
-                                    historialQuincenas
+                                    historialQuincenas,
+                                    cuentasBalance
                                 )
                                 mostrarDialogoCierre = false
                             }
@@ -503,7 +711,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                             ahorroAcumulado,
                                             siguienteId,
                                             listaGastos,
-                                            historialQuincenas
+                                            historialQuincenas,
+                                            cuentasBalance
                                         )
                                     }
                                     gastoAEditar = null
@@ -519,6 +728,87 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                 )
             }
         }
+    }
+
+    // Ventana emergente para abonar o saldar una cuenta de balance
+    val cuentaSeleccionada = cuentaAAbonar
+    if (cuentaSeleccionada != null) {
+        AlertDialog(
+            onDismissRequest = { cuentaAAbonar = null },
+            title = {
+                Text(
+                    text = if (cuentaSeleccionada.esPasivo) {
+                        "Abonar a deuda: ${cuentaSeleccionada.titulo}"
+                    } else {
+                        "Registrar cobro: ${cuentaSeleccionada.titulo}"
+                    }
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Saldo pendiente: ${cuentaSeleccionada.montoRestante.formatearMoneda()}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = textoMontoAbonado,
+                        onValueChange = { nuevo ->
+                            val soloDigitos = nuevo.filter { it.isDigit() }
+                            val valor = soloDigitos.toIntOrNull() ?: 0
+                            // No permitimos abonar mas de lo que se debe
+                            if (soloDigitos.isEmpty() || valor <= cuentaSeleccionada.montoRestante) {
+                                textoMontoAbonado = soloDigitos
+                            }
+                        },
+                        label = { Text("Monto abonar") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val abono = textoMontoAbonado.toIntOrNull()
+                        if (abono != null && abono > 0 && abono <= cuentaSeleccionada.montoRestante) {
+                            val nuevoRestante = cuentaSeleccionada.montoRestante - abono
+                            val indice = cuentasBalance.indexOfFirst { it.id == cuentaSeleccionada.id }
+
+                            if (indice != -1) {
+                                if (nuevoRestante == 0) {
+                                    // Si quedó en $0 la cuenta esta saldada y se retira de pendientes
+                                    cuentasBalance.removeAt(indice)
+                                } else {
+                                    // Si fue abono parcial, actualizamos el saldo restante
+                                    cuentasBalance[indice] = cuentaSeleccionada.copy(
+                                        montoRestante = nuevoRestante
+                                    )
+                                }
+
+                                almacenamiento.guardarTodo(
+                                    numeroQuincena,
+                                    ingresoQuincena,
+                                    ahorroAcumulado,
+                                    siguienteId,
+                                    listaGastos,
+                                    historialQuincenas,
+                                    cuentasBalance
+                                )
+                            }
+                            cuentaAAbonar = null
+                        }
+                    }
+                ) {
+                    Text("Confirmar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {cuentaAAbonar = null}) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 
@@ -627,6 +917,41 @@ fun TarjetaResumen(
 }
 
 @Composable
+fun TarjetaBalanceGeneral(
+    activos: Int,
+    pasivos: Int,
+    patrimonioNeto: Int
+){
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp)
+        ) {
+            Text(
+                text = "Balance General",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                DatoContable(titulo = "Activos", valor = activos.formatearMoneda())
+                DatoContable(titulo = "Pasivo", valor = pasivos.formatearMoneda())
+                DatoContable(titulo = "Patrimonio", valor = patrimonioNeto.formatearMoneda())
+            }
+        }
+    }
+}
+
+@Composable
 fun DatoContable(titulo: String, valor: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
@@ -673,6 +998,68 @@ fun ItemQuincenaCerrada(item: QuincenaCerrada) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+fun ItemCuentaBalance(
+    cuenta: CuentaBalance,
+    onAbonar: () -> Unit,
+    onEliminar: () -> Unit
+){
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 1. Titulo, tipo y progreso del saldo
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = cuenta.titulo,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = if (cuenta.esPasivo) {
+                        "Pasivo ° Total: ${cuenta.montoTotal.formatearMoneda()}"
+                    } else {
+                        "Ativo ° Total: ${cuenta.montoTotal.formatearMoneda()}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // 2. Saldo pendiente, botón de abonar y papelera
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = cuenta.montoRestante.formatearMoneda(),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (cuenta.esPasivo) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+                TextButton(onClick = onAbonar) {
+                    Text(if (cuenta.esPasivo) "Pagar" else "Cobrar")
+                }
+                IconButton(onClick = onEliminar) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Eliminar cuenta",
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
         }
     }
 }
