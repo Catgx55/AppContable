@@ -374,7 +374,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CategoriaGasto.entries.forEach { cat ->
+            CategoriaGasto.entries.filter {it != CategoriaGasto.DEUDAS }.forEach { cat ->
                 FilterChip(
                     selected = categoriaSeleccionada == cat,
                     onClick = { categoriaSeleccionada = cat },
@@ -741,7 +741,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CategoriaGasto.entries.forEach { cat ->
+                                CategoriaGasto.entries.filter {it != CategoriaGasto.DEUDAS }.forEach { cat ->
                                     FilterChip(
                                         selected = categoriaAEditar == cat,
                                         onClick = { categoriaAEditar = cat },
@@ -845,6 +845,22 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                     )
                                 }
 
+                                // Si fue el pago de una deuda (Pasivo), lo descontamos automaticamente de la quincena
+                                if (cuentaSeleccionada.esPasivo) {
+                                    listaGastos.add(
+                                        0,
+                                        Gasto(
+                                            id = siguienteId,
+                                            descripcion = "Abono deuda: ${cuentaSeleccionada.titulo}",
+                                            monto = abono,
+                                            categoria = CategoriaGasto.DEUDAS
+                                        )
+                                    )
+                                } else {
+                                    // Si te pagaron un préstamo (Ativo), entra directo a tu ahorro acumulado
+                                    ahorroAcumulado += abono
+                                }
+
                                 almacenamiento.guardarTodo(
                                     numeroQuincena,
                                     ingresoQuincena,
@@ -874,17 +890,24 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
 
 @Composable
 fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
+
+    // Identificamos si este movimiento fue generado automaticamente desde deudas
+    val esAbonoAutomatico = gasto.categoria == CategoriaGasto.DEUDAS
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = if (esAbonoAutomatico) {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
         )
     ) {
         // Fila horizontal con los 3 indicadores de la quincena
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 16.dp, end = if (esAbonoAutomatico) 16.dp else 4.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -894,7 +917,11 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    text = gasto.categoria.etiqueta,
+                    text = if (esAbonoAutomatico) {
+                        "${gasto.categoria.etiqueta} ° Automático"
+                    } else {
+                        gasto.categoria.etiqueta
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -907,19 +934,21 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error
                 )
-                IconButton(onClick = onEditar) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Editar gasto",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(onClick = onEliminar) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Eliminar gasto",
-                        tint = MaterialTheme.colorScheme.outline
-                    )
+                if (!esAbonoAutomatico) {
+                    IconButton(onClick = onEditar) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Editar gasto",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = onEliminar) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Eliminar gasto",
+                            tint = MaterialTheme.colorScheme.outline
+                        )
+                    }
                 }
             }
         }
