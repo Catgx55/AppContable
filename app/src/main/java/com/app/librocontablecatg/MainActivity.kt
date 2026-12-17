@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
 import androidx.core.content.edit
 import com.app.librocontablecatg.ui.theme.LibroContableCATGTheme
 import org.json.JSONArray
@@ -53,11 +54,22 @@ import org.json.JSONObject
 import java.text.NumberFormat
 import java.util.Locale
 
+enum class CategoriaGasto(val etiqueta: String) {
+    ALIMENTACION("Alimentación"),
+    TRANSPORTE("Transporte"),
+    SERVICIOS("Servicios"),
+    NEGOCIO("Negocio"),
+    DEUDAS("Deudas"),
+    OCIO("Ocio"),
+    OTROS("Otros")
+}
+
 
 data class Gasto(
     val id: Int,
     val descripcion: String,
-    val monto: Int
+    val monto: Int,
+    val categoria: CategoriaGasto = CategoriaGasto.OTROS
 )
 
 data class QuincenaCerrada(
@@ -98,6 +110,7 @@ class AlamacenamientoContable(context: Context) {
                 put("id", gasto.id)
                 put("descripcion", gasto.descripcion)
                 put("monto", gasto.monto)
+                put("categoria", gasto.categoria.name)
             }
             jsonGastos.put(obj)
         }
@@ -147,11 +160,18 @@ class AlamacenamientoContable(context: Context) {
         val resultado = mutableListOf<Gasto>()
         for(i in 0 until jsonArray.length()) {
             val obj = jsonArray.getJSONObject(i)
+            val nombreCat = obj.optString("categoria", CategoriaGasto.OTROS.name)
+            val categoria = try {
+                CategoriaGasto.valueOf(nombreCat)
+            } catch (e: IllegalArgumentException) {
+                CategoriaGasto.OTROS
+            }
             resultado.add(
                 Gasto(
                     id = obj.getInt("id"),
                     descripcion = obj.getString("descripcion"),
-                    monto = obj.getInt("monto")
+                    monto = obj.getInt("monto"),
+                    categoria = categoria
                 )
             )
         }
@@ -236,8 +256,10 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     var textoMontoAbonado by remember { mutableStateOf("") }
     var textoEditarDescripcion by remember { mutableStateOf("") }
     var textoEditarMonto by remember { mutableStateOf("") }
+    var categoriaAEditar by remember { mutableStateOf(CategoriaGasto.OTROS) }
     var textoDescripcion by remember { mutableStateOf("") }
     var textoMontoGasto by remember { mutableStateOf("") }
+    var categoriaSeleccionada by remember { mutableStateOf(CategoriaGasto.ALIMENTACION) }
     var textoTituloCuenta by remember { mutableStateOf("") }
     var textoMontoCuenta by remember { mutableStateOf("") }
     var esPasivoSeleccionado by remember { mutableStateOf(true) } // true = Deuda, false = por cobrar
@@ -347,6 +369,22 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        // Selector horizontal de categoria del gasto
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CategoriaGasto.entries.forEach { cat ->
+                FilterChip(
+                    selected = categoriaSeleccionada == cat,
+                    onClick = { categoriaSeleccionada = cat },
+                    label = { Text(cat.etiqueta) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         // Seccion 2: Registrar un gasto
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -377,7 +415,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                             Gasto(
                                 id = siguienteId++,
                                 descripcion = textoDescripcion.trim(),
-                                monto = monto
+                                monto = monto,
+                                categoria = categoriaSeleccionada
                             )
                         )
                         textoDescripcion = ""
@@ -432,6 +471,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     gastoAEditar = gasto
                     textoEditarDescripcion = gasto.descripcion
                     textoEditarMonto = gasto.monto.toString()
+                    categoriaAEditar = gasto.categoria
                 },
                 onEliminar = {
                     listaGastos.remove(gasto)
@@ -691,6 +731,24 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+
+                            // Selector horizontal de categoría dentro del dialogo
+                            Text(
+                                text = "Categoria",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CategoriaGasto.entries.forEach { cat ->
+                                    FilterChip(
+                                        selected = categoriaAEditar == cat,
+                                        onClick = { categoriaAEditar = cat },
+                                        label = { Text(cat.etiqueta) }
+                                    )
+                                }
+                            }
                         }
                     },
                     confirmButton = {
@@ -703,7 +761,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                         // Remplazamos el elemento conservando su mismo id y posicion
                                         listaGastos[indice] = gastoSeleccionado.copy(
                                             descripcion = textoEditarDescripcion.trim(),
-                                            monto = nuevoMonto
+                                            monto = nuevoMonto,
+                                            categoria = categoriaAEditar
                                         )
                                         almacenamiento.guardarTodo(
                                             numeroQuincena,
@@ -820,7 +879,8 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         )
-    ) {          // Fila horizontal con los 3 indicadores de la quincena
+    ) {
+        // Fila horizontal con los 3 indicadores de la quincena
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -828,12 +888,17 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Descripción a la izquierda (ocupa el espacio sobrante)
-            Text(
-                text = gasto.descripcion,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = gasto.descripcion,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = gasto.categoria.etiqueta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             // Monto y botón de papelera agrupados a la derecha
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
