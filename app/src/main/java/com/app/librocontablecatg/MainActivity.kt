@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.horizontalScroll
 import androidx.core.content.edit
 import com.app.librocontablecatg.ui.theme.LibroContableCATGTheme
@@ -69,7 +70,8 @@ data class Gasto(
     val id: Int,
     val descripcion: String,
     val monto: Int,
-    val categoria: CategoriaGasto = CategoriaGasto.OTROS
+    val categoria: CategoriaGasto = CategoriaGasto.OTROS,
+    val esEntrada: Boolean = false // false = salida (-), true = entrada (+)
 )
 
 data class QuincenaCerrada(
@@ -98,6 +100,7 @@ class AlamacenamientoContable(context: Context) {
     fun guardarTodo(
         numeroQuincena: Int,
         ingresoQuincena: Int,
+        ingresoBloqueado: Boolean,
         ahorroAcumulado: Int,
         siguienteId: Int,
         gastos: List<Gasto>,
@@ -111,6 +114,7 @@ class AlamacenamientoContable(context: Context) {
                 put("descripcion", gasto.descripcion)
                 put("monto", gasto.monto)
                 put("categoria", gasto.categoria.name)
+                put("esEntrada", gasto.esEntrada)
             }
             jsonGastos.put(obj)
         }
@@ -141,6 +145,7 @@ class AlamacenamientoContable(context: Context) {
         prefs.edit {
             putInt("numero_quincena", numeroQuincena)
             putInt("ingreso_quincena", ingresoQuincena)
+            putBoolean("ingreso_bloqueado", ingresoBloqueado)
             putInt("ahorro_acumulado", ahorroAcumulado)
             putInt("siguiente_id", siguienteId)
             putString("lista_gastos", jsonGastos.toString())
@@ -151,6 +156,7 @@ class AlamacenamientoContable(context: Context) {
 
     fun cargarNumeroQuincena(): Int = prefs.getInt("numero_quincena", 1)
     fun cargarIngresoQuincena(): Int = prefs.getInt("ingreso_quincena", 0)
+    fun cargarIngresoBloqueado(): Boolean = prefs.getBoolean("ingreso_bloqueado", false)
     fun cargarAhorroAcumulado(): Int = prefs.getInt("ahorro_acumulado", 0)
     fun cargarSiguienteId(): Int = prefs.getInt("siguiente_id", 1)
 
@@ -171,7 +177,8 @@ class AlamacenamientoContable(context: Context) {
                     id = obj.getInt("id"),
                     descripcion = obj.getString("descripcion"),
                     monto = obj.getInt("monto"),
-                    categoria = categoria
+                    categoria = categoria,
+                    esEntrada = obj.optBoolean("esEntrada", false)
                 )
             )
         }
@@ -241,6 +248,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     // estados contanbles
     var numeroQuincena by remember { mutableIntStateOf(almacenamiento.cargarNumeroQuincena()) }
     var ingresoQuincena by remember { mutableIntStateOf(almacenamiento.cargarIngresoQuincena()) }
+    var ingresoBloqueado by remember { mutableStateOf(almacenamiento.cargarIngresoBloqueado()) }
     var ahorroAcumulado by remember { mutableIntStateOf(almacenamiento.cargarAhorroAcumulado()) }
     var siguienteId by remember { mutableIntStateOf(almacenamiento.cargarSiguienteId()) }
     val listaGastos = remember { mutableStateListOf<Gasto>().apply { addAll(almacenamiento.cargarGastos()) } }
@@ -248,7 +256,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     val cuentasBalance = remember { mutableStateListOf<CuentaBalance>().apply { addAll(almacenamiento.cargarCuentasBalance()) } }
 
     // Estado de los campos de texto
-    var textoIngreso by remember { mutableStateOf("") }
+    var textoIngreso by remember { mutableStateOf(if (ingresoBloqueado && ingresoQuincena > 0) ingresoQuincena.toString() else "") }
     var errorLimiteIngreso by remember { mutableStateOf(false) }
     var mostrarDialogoCierre by remember { mutableStateOf(false) }
     var gastoAEditar by remember { mutableStateOf<Gasto?>(null) }
@@ -265,13 +273,14 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
     var esPasivoSeleccionado by remember { mutableStateOf(true) } // true = Deuda, false = por cobrar
 
     // Calculo automatico
-    val totalGastado = listaGastos.sumOf { it.monto }
-    val ahorroQuincena = ingresoQuincena - totalGastado
-    // Calculo del balance general
-    val totalPorCobrar = cuentasBalance.filter { !it.esPasivo }.sumOf { it.montoRestante }
-    val totalActivos = ahorroAcumulado + totalPorCobrar
-    val totalPasivos = cuentasBalance.filter { it.esPasivo }.sumOf { it.montoRestante }
-    val patrimonioNeto = totalActivos - totalPasivos
+    val totalEntradaExtra = listaGastos.filter { it.esEntrada }.sumOf { it.monto }
+    val totalGastado = listaGastos.filter { !it.esEntrada }.sumOf { it.monto }
+    val totalIngresoQuincena = ingresoQuincena + totalEntradaExtra
+    val ahorroQuincena = totalIngresoQuincena - totalGastado
+    // Resumen simple de deudas y préstamo
+    val totalMisDeudas = cuentasBalance.filter { it.esPasivo }.sumOf { it.montoRestante }
+    val totalMeDeben = cuentasBalance.filter { !it.esPasivo }.sumOf { it.montoRestante }
+
 
     Column(modifier = modifier
         .fillMaxSize()
@@ -287,7 +296,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
 
         TarjetaResumen(
             nombreQuincena = "Quincena $numeroQuincena",
-            ingreso = ingresoQuincena,
+            ingreso = totalIngresoQuincena,
             gastado = totalGastado,
             ahorroQuincena = ahorroQuincena,
             ahorroAcumulado = ahorroAcumulado
@@ -295,11 +304,41 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        TarjetaBalanceGeneral(
-            activos = totalActivos,
-            pasivos = totalPasivos,
-            patrimonioNeto = patrimonioNeto
-        )
+        // Resumen simple: solo mis deudas y  Me deben
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = "Mis deudas",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = totalMisDeudas.formatearMoneda(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "Me deben (Préstamos)",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = totalMeDeben.formatearMoneda(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF2E7D32)
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -329,7 +368,8 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                         }
                     }
                 },
-                label = {Text("Ingreso Quincena")},
+                label = {Text(if (ingresoBloqueado) "Ingreso fijado" else "Ingreso Quincena")},
+                enabled = !ingresoBloqueado,
                 isError = errorLimiteIngreso,
                 supportingText = {
                     if (errorLimiteIngreso) {
@@ -348,11 +388,12 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     val valor = textoIngreso.toIntOrNull()
                     if (valor != null && valor > 0) {
                         ingresoQuincena = valor
-                        textoIngreso = ""
+                        ingresoBloqueado = true
                         errorLimiteIngreso = false
                         almacenamiento.guardarTodo(
                             numeroQuincena,
                             ingresoQuincena,
+                            ingresoBloqueado,
                             ahorroAcumulado,
                             siguienteId,
                             listaGastos,
@@ -361,9 +402,10 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                         )
                     }
                 },
+                enabled = !ingresoBloqueado,
                 modifier = Modifier.padding(top = 8.dp)
             ) {
-                Text("Fijar")
+                Text(if (ingresoBloqueado) "Fijado" else "Fijar")
             }
         }
 
@@ -400,7 +442,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             )
             OutlinedTextField(
                 value = textoMontoGasto,
-                onValueChange = { textoMontoGasto = it },
+                onValueChange = { nuevo -> textoMontoGasto = nuevo.filter { it.isDigit() } },
                 label = { Text("Monto") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
@@ -424,6 +466,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                         almacenamiento.guardarTodo(
                             numeroQuincena,
                             ingresoQuincena,
+                            ingresoBloqueado,
                             ahorroAcumulado,
                             siguienteId,
                             listaGastos,
@@ -478,6 +521,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                     almacenamiento.guardarTodo(
                         numeroQuincena,
                         ingresoQuincena,
+                        ingresoBloqueado,
                         ahorroAcumulado,
                         siguienteId,
                         listaGastos,
@@ -509,7 +553,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = "Cuentas por pagar y cobrar (${cuentasBalance.size})",
+                text = "Mis deudas y préstamos (${cuentasBalance.size})",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
@@ -524,12 +568,12 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                 FilterChip(
                     selected = esPasivoSeleccionado,
                     onClick = { esPasivoSeleccionado = true },
-                    label = { Text("Deuda (Pasivo)")}
+                    label = { Text("Mi deuda")}
                 )
                 FilterChip(
                     selected = !esPasivoSeleccionado,
                     onClick = { esPasivoSeleccionado = false },
-                    label = { Text("Por cobrar (Activos)") }
+                    label = { Text("Préstamo que hice") }
                 )
             }
 
@@ -570,11 +614,26 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                     esPasivo = esPasivoSeleccionado
                                 )
                             )
+                            // Si presta plata, sale automaticamente de tu quincena actual
+                            if (!esPasivoSeleccionado) {
+                                listaGastos.add(
+                                    0,
+                                    Gasto(
+                                        id = siguienteId++,
+                                        descripcion = "Préstamo a: ${textoTituloCuenta.trim()}",
+                                        monto = monto,
+                                        categoria = CategoriaGasto.DEUDAS,
+                                        esEntrada = false
+                                    )
+                                )
+                            }
+
                             textoTituloCuenta = ""
                             textoMontoCuenta = ""
                             almacenamiento.guardarTodo(
                                 numeroQuincena,
                                 ingresoQuincena,
+                                ingresoBloqueado,
                                 ahorroAcumulado,
                                 siguienteId,
                                 listaGastos,
@@ -607,6 +666,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                             almacenamiento.guardarTodo(
                                 numeroQuincena,
                                 ingresoQuincena,
+                                ingresoBloqueado,
                                 ahorroAcumulado,
                                 siguienteId,
                                 listaGastos,
@@ -615,37 +675,6 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                             )
                         }
                     )
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = cuenta.titulo,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = if (cuenta.esPasivo) "Pasivo ° Por pagar" else "Activo ° Por cobrar",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = cuenta.montoRestante.formatearMoneda(),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (cuenta.esPasivo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
                 }
             }
 
@@ -670,7 +699,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                     0,
                                     QuincenaCerrada(
                                         numero = numeroQuincena,
-                                        ingreso = ingresoQuincena,
+                                        ingreso = totalIngresoQuincena,
                                         gastado = totalGastado,
                                         ahorro = ahorroQuincena
                                     )
@@ -678,12 +707,15 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                 // Actualizamos ahorro acumulado y reiniciamos las nueva quincena
                                 ahorroAcumulado += ahorroQuincena
                                 ingresoQuincena = 0
+                                ingresoBloqueado = false // Desbloque el boton fijar
+                                textoIngreso = ""
                                 listaGastos.clear()
                                 numeroQuincena += 1
                                 // Persistimos todo en el teléfono
                                 almacenamiento.guardarTodo(
                                     numeroQuincena,
                                     ingresoQuincena,
+                                    ingresoBloqueado,
                                     ahorroAcumulado,
                                     siguienteId,
                                     listaGastos,
@@ -767,6 +799,7 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                         almacenamiento.guardarTodo(
                                             numeroQuincena,
                                             ingresoQuincena,
+                                            ingresoBloqueado,
                                             ahorroAcumulado,
                                             siguienteId,
                                             listaGastos,
@@ -850,20 +883,31 @@ fun PantallaLibroContableCATG(modifier:Modifier = Modifier) {
                                     listaGastos.add(
                                         0,
                                         Gasto(
-                                            id = siguienteId,
+                                            id = siguienteId++,
                                             descripcion = "Abono deuda: ${cuentaSeleccionada.titulo}",
                                             monto = abono,
-                                            categoria = CategoriaGasto.DEUDAS
+                                            categoria = CategoriaGasto.DEUDAS,
+                                            esEntrada = false
                                         )
                                     )
                                 } else {
                                     // Si te pagaron un préstamo (Ativo), entra directo a tu ahorro acumulado
-                                    ahorroAcumulado += abono
+                                    listaGastos.add(
+                                        0,
+                                        Gasto(
+                                            id = siguienteId++,
+                                            descripcion = "Abono recibido: ${cuentaSeleccionada.titulo}",
+                                            monto = abono,
+                                            categoria = CategoriaGasto.DEUDAS,
+                                            esEntrada = true
+                                        )
+                                    )
                                 }
 
                                 almacenamiento.guardarTodo(
                                     numeroQuincena,
                                     ingresoQuincena,
+                                    ingresoBloqueado,
                                     ahorroAcumulado,
                                     siguienteId,
                                     listaGastos,
@@ -893,6 +937,9 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
 
     // Identificamos si este movimiento fue generado automaticamente desde deudas
     val esAbonoAutomatico = gasto.categoria == CategoriaGasto.DEUDAS
+    val colorMonto = if (gasto.esEntrada) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
+    val signo = if (gasto.esEntrada) "+" else "-"
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -918,7 +965,7 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
                 )
                 Text(
                     text = if (esAbonoAutomatico) {
-                        "${gasto.categoria.etiqueta} ° Automático"
+                        if (gasto.esEntrada) "Préstame ° Entrada automática" else "${gasto.categoria.etiqueta} ° Automático"
                     } else {
                         gasto.categoria.etiqueta
                     },
@@ -929,10 +976,10 @@ fun ItemGasto(gasto: Gasto, onEditar: () -> Unit, onEliminar: () -> Unit) {
             // Monto y botón de papelera agrupados a la derecha
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "-${gasto.monto.formatearMoneda()}",
+                    text = "$signo${gasto.monto.formatearMoneda()}",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.error
+                    color = colorMonto
                 )
                 if (!esAbonoAutomatico) {
                     IconButton(onClick = onEditar) {
@@ -1005,41 +1052,6 @@ fun TarjetaResumen(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun TarjetaBalanceGeneral(
-    activos: Int,
-    pasivos: Int,
-    patrimonioNeto: Int
-){
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer
-        )
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp)
-        ) {
-            Text(
-                text = "Balance General",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                DatoContable(titulo = "Activos", valor = activos.formatearMoneda())
-                DatoContable(titulo = "Pasivo", valor = pasivos.formatearMoneda())
-                DatoContable(titulo = "Patrimonio", valor = patrimonioNeto.formatearMoneda())
             }
         }
     }
@@ -1122,9 +1134,9 @@ fun ItemCuentaBalance(
                 )
                 Text(
                     text = if (cuenta.esPasivo) {
-                        "Pasivo ° Total: ${cuenta.montoTotal.formatearMoneda()}"
+                        "Deuda ° Total: ${cuenta.montoTotal.formatearMoneda()}"
                     } else {
-                        "Ativo ° Total: ${cuenta.montoTotal.formatearMoneda()}"
+                        "Préstamo ° Total: ${cuenta.montoTotal.formatearMoneda()}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1140,7 +1152,7 @@ fun ItemCuentaBalance(
                     color = if (cuenta.esPasivo) {
                         MaterialTheme.colorScheme.error
                     } else {
-                        MaterialTheme.colorScheme.primary
+                        Color(0xFF2E7D32)
                     }
                 )
                 TextButton(onClick = onAbonar) {
